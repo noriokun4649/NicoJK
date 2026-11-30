@@ -191,39 +191,48 @@ bool COsdCompositor::GetVideoDisplayRect(HWND hwndContainer, RECT *pRect) const
         }
         pGetService->Release();
     }
+    DWORD mode = VMRMode_Windowed;
     if (!found) {
+        IVMRFilterConfig9 *pConfig9;
+        IVMRFilterConfig *pConfig;
+        if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pConfig9)))) {
+            HRESULT hr = pConfig9->GetRenderingMode(&mode);
+            pConfig9->Release();
+            if (FAILED(hr)) return false;
+        }
+        else if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pConfig)))) {
+            HRESULT hr = pConfig->GetRenderingMode(&mode);
+            pConfig->Release();
+            if (FAILED(hr)) return false;
+        }
+    }
+    if (!found && mode == VMR9Mode_Windowless) {
         IVMRWindowlessControl9 *pControl;
         if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pControl)))) {
             found = SUCCEEDED(pControl->GetVideoPosition(nullptr, &rc));
             pControl->Release();
         }
     }
-    if (!found) {
+    if (!found && mode == VMRMode_Windowless) {
         IVMRWindowlessControl *pControl;
         if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pControl)))) {
             found = SUCCEEDED(pControl->GetVideoPosition(nullptr, &rc));
             pControl->Release();
         }
     }
-    if (!found) {
+    if (!found && mode == VMRMode_Windowed) {
         IBasicVideo *pVideo;
         if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pVideo)))) {
             IVideoWindow *pWindow;
             if (SUCCEEDED(m_pVideoRenderer->QueryInterface(IID_PPV_ARGS(&pWindow)))) {
-                long left, top, width, height, style;
+                long width, height;
                 OAHWND owner = 0;
-                if (SUCCEEDED(pVideo->GetDestinationPosition(&rc.left, &rc.top, &rc.right, &rc.bottom)) &&
-                    rc.right > 0 && rc.bottom > 0 &&
-                    SUCCEEDED(pWindow->GetWindowPosition(&left, &top, &width, &height)) &&
-                    SUCCEEDED(pWindow->get_WindowStyle(&style)) && (style & WS_CHILD) &&
-                    SUCCEEDED(pWindow->get_Owner(&owner))) {
-                    rc.right += rc.left;
-                    rc.bottom += rc.top;
-                    RECT rcWindow = {0, 0, width, height};
-                    if (IntersectRect(&rc, &rc, &rcWindow)) {
-                        OffsetRect(&rc, left, top);
-                        found = MapVideoDisplayRect(reinterpret_cast<HWND>(owner), hwndContainer, &rc);
-                    }
+                if (SUCCEEDED(pWindow->get_Owner(&owner)) && owner &&
+                    SUCCEEDED(pVideo->GetDestinationPosition(&rc.left, &rc.top, &width, &height)) && width > 0 && height > 0) {
+                    rc.right = rc.left + width;
+                    rc.bottom = rc.top + height;
+                    // TVTestがオーナーのクライアント原点に配置した映像ウィンドウの表示先
+                    found = MapVideoDisplayRect(reinterpret_cast<HWND>(owner), hwndContainer, &rc);
                 }
                 pWindow->Release();
             }
