@@ -137,6 +137,7 @@ private:
 	bool AllocateWorkBitmap(int width, int height, bool *pbRealloc);
 	bool GetParentDisplayRect(RECT *pRect) const;
 	bool IsParentSized();
+	bool HasChats();
 	void UpdateLayeredWindow();
 	void Present(SIZE *size = nullptr);
 	void DrawingThread();
@@ -181,7 +182,7 @@ private:
 	int currentWindowWidth_;
 	std::list<CHAT> chatList_;
 	std::list<CHAT> chatPoolList_;
-	// chatList_(リスト構造のみ),chatPoolList_を保護
+	// 追加待ちリストとコメント受付時に参照する状態の排他制御
 	std::recursive_mutex chatLock_;
 	int autoHideCount_;
 	int parentSizedCount_;
