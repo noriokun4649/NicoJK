@@ -531,15 +531,15 @@ void CCommentWindow::OnParentSize()
 
 // 従来の影色選択と自コメント強調指定の互換処理
 void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, CHAT_POSITION position,
-                             CHAT_SIZE size, bool bSelfComment, CHAT_ALIGN align, bool bInsertLast, BYTE backOpacity, int delay)
+                             CHAT_SIZE size, bool bSelfComment, bool bAsciiArt, CHAT_ALIGN align, bool bInsertLast, BYTE backOpacity, int delay)
 {
 	COLORREF shadowColor = 3 * GetRValue(color) + 6 * GetGValue(color) + GetBValue(color) < 255 ? RGB(255, 255, 255) : RGB(0, 0, 0);
-	AddChat(text, color, shadowColor, position, size, align, bInsertLast, backOpacity, delay, bSelfComment);
+	AddChat(text, color, shadowColor, position, size, align, bInsertLast, backOpacity, delay, bSelfComment, bAsciiArt);
 }
 
 // コメントの追加
 void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor, CHAT_POSITION position,
-                             CHAT_SIZE size, CHAT_ALIGN align, bool bInsertLast, BYTE backOpacity, int delay, bool bSelfComment)
+                             CHAT_SIZE size, CHAT_ALIGN align, bool bInsertLast, BYTE backOpacity, int delay, bool bSelfComment, bool bAsciiArt)
 {
 	lock_recursive_mutex lock(chatLock_);
 	if (hwnd_) {
@@ -568,6 +568,10 @@ void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor,
 					c.bMultiLine = true;
 				}
 			}
+		}
+		if (bAsciiArt && bAsciiArtFontEnabled_) {
+			const bool asciiOrNbsp = std::all_of(c.text.begin(), c.text.end(), [](TCHAR ch) { return ch < 0x80 || ch == L'\u00a0'; });
+			c.artFont = asciiOrNbsp ? ArtFont::Fixed : ArtFont::Proportional;
 		}
 		c.bDrew = false;
 		c.bSelfComment = bSelfComment;
@@ -912,6 +916,23 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 		const Gdiplus::Font &fontMultiEmoji = bSameMultiEmoji ? fontMulti : tmpFontEmoji;
 		const Gdiplus::Font &fontMultiEmojiSmall = bSameMultiEmoji ? fontMultiSmall : tmpFontEmojiSmall;
 
+		struct ChatFonts { const Gdiplus::Font &text, &emoji; };
+		const ChatFonts singleLine[] = {{font, fontEmoji}, {fontSmall, fontEmojiSmall}};
+		const ChatFonts multiLine[] = {{fontMulti, fontMultiEmoji}, {fontMultiSmall, fontMultiEmojiSmall}};
+		std::unique_ptr<Gdiplus::Font> fixedArtFonts[2], proportionalArtFonts[2];
+		auto selectFonts = [&](const CHAT &c) -> ChatFonts {
+			if (c.artFont == ArtFont::None)
+				return c.bMultiLine ? multiLine[c.bSmall] : singleLine[c.bSmall];
+
+			const bool fixed = c.artFont == ArtFont::Fixed;
+			auto &art = fixed ? fixedArtFonts[c.bSmall] : proportionalArtFonts[c.bSmall];
+			if (!art) {
+				const auto size = (c.bSmall ? fontEmSmall : fontEm) * emPointsRatio;
+				art = std::make_unique<Gdiplus::Font>(fixed ? L"Consolas" : L"MS PGothic", size, Gdiplus::FontStyleRegular);
+			}
+			return {*art, *art};
+		};
+
 		Gdiplus::FontFamily fontFamily;
 		Gdiplus::FontFamily fontFamilyMulti;
 		Gdiplus::FontFamily fontFamilyEmoji;
@@ -932,11 +953,10 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 		while (!pending.empty()) {
 			CHAT &c = pending.front();
 			// 実際の描画サイズを計測
-			const Gdiplus::Font &selFont = c.bMultiLine ? (c.bSmall ? fontMultiSmall : fontMulti) : (c.bSmall ? fontSmall : font);
-			const Gdiplus::Font &selFontEmoji = c.bMultiLine ? (c.bSmall ? fontMultiEmojiSmall : fontMultiEmoji) : (c.bSmall ? fontEmojiSmall : fontEmoji);
+			const auto fonts = selectFonts(c);
 			Gdiplus::REAL selFontEm = c.bSmall ? fontEmSmall : fontEm;
 			Gdiplus::RectF rcDraw;
-			if (!MeasureString(g, c.text, selFont, selFontEmoji, selFontEm, Gdiplus::PointF(0, 0), &rcDraw)) {
+			if (!MeasureString(g, c.text, fonts.text, fonts.emoji, selFontEm, Gdiplus::PointF(0, 0), &rcDraw)) {
 				pending.pop_front();
 				continue;
 			}
@@ -1042,10 +1062,14 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 		Gdiplus::GraphicsPath grPath;
 
 		for (std::list<CHAT>::iterator it = chatList_.begin(); it != chatList_.end(); ++it) {
-			const Gdiplus::Font &selFont = it->bMultiLine ? (it->bSmall ? fontMultiSmall : fontMulti) : (it->bSmall ? fontSmall : font);
-			const Gdiplus::Font &selFontEmoji = it->bMultiLine ? (it->bSmall ? fontMultiEmojiSmall : fontMultiEmoji) : (it->bSmall ? fontEmojiSmall : fontEmoji);
+			bool asciiArt = it->artFont != ArtFont::None;
+			const auto fonts = selectFonts(*it);
+			const Gdiplus::Font &selFont = fonts.text;
+			const Gdiplus::Font &selFontEmoji = fonts.emoji;
 			Gdiplus::REAL selFontEm = it->bSmall ? fontEmSmall : fontEm;
-			const Gdiplus::FontFamily &selFontFamily = it->bMultiLine ? fontFamilyMulti : fontFamily;
+			Gdiplus::FontFamily artFamily;
+			if (asciiArt && fontOutline_) selFont.GetFamily(&artFamily);
+			const Gdiplus::FontFamily &selFontFamily = asciiArt ? artFamily : it->bMultiLine ? fontFamilyMulti : fontFamily;
 			const Gdiplus::FontFamily &selFontFamilyEmoji = it->bMultiLine ? fontFamilyMultiEmoji : fontFamilyEmoji;
 			if (currentWindowWidth_ < 0) {
 				// 実際の描画サイズを計測
@@ -1075,7 +1099,7 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 			int entireDrawHeight = it->currentDrawHeight + (int)shadowOffset + 3;
 
 			std::list<TEXTURE>::iterator jt = textureList_.end();
-			if (bUseTexture_) {
+			if (bUseTexture_ && !asciiArt) {
 				bool bCreateTexture = true;
 				// 描画高さがテクスチャの最大高さに納まらないならテクスチャをすべて作り直す
 				if (textureList_.empty() || entireDrawHeight > currentTextureHeight_) {
@@ -1192,7 +1216,7 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 				if (fontOutline_) {
 					grPath.Reset();
 					MeasureString(g, it->text, selFont, selFontEmoji, selFontEm, pt + Gdiplus::PointF(shadowOffset / 2 + 1, shadowOffset / 2 + 1), nullptr,
-					              [fontStyle, selFontEm, &grPath, &selFont, &selFontFamily, &selFontFamilyEmoji](
+					              [fontStyle = selFont.GetStyle(), selFontEm, &grPath, &selFont, &selFontFamily, &selFontFamilyEmoji](
 					                  LPCTSTR text, int len, const Gdiplus::Font &font, const Gdiplus::PointF &origin) {
 					                  grPath.AddString(text, len, &font == &selFont ? &selFontFamily : &selFontFamilyEmoji, fontStyle, selFontEm, origin, nullptr);
 					              });

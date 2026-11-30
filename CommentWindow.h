@@ -45,6 +45,8 @@ public:
 	void SetStyle(LPCTSTR fontName, LPCTSTR fontNameMulti, LPCTSTR fontNameEmoji, bool bBold, bool bAntiAlias,
 	              int fontOutline, bool bUseOsdCompositor, bool bUseTexture, bool bUseDrawingThread);
 	void SetCommentSize(int size, int sizeMin, int sizeMax, int lineMargin);
+	void SetAsciiArtFontEnabled(bool enable) { bAsciiArtFontEnabled_ = enable; }
+	bool IsAsciiArtFontEnabled() const { return bAsciiArtFontEnabled_; }
 	void SetDrawLineCount(int lineDrawCount);
 	int GetDisplayDuration() const { return displayDuration_; }
 	void SetDisplayDuration(int duration);
@@ -56,9 +58,13 @@ public:
 	void OnParentMove();
 	void OnParentSize();
 	void AddChat(LPCTSTR text, COLORREF color, CHAT_POSITION position, CHAT_SIZE size = CHAT_SIZE_DEFAULT, bool bSelfComment = false,
+	             CHAT_ALIGN align = CHAT_ALIGN_CENTER, bool bInsertLast = false, BYTE backOpacity = 0, int delay = 0) {
+		AddChat(text, color, position, size, bSelfComment, false, align, bInsertLast, backOpacity, delay);
+	}
+	void AddChat(LPCTSTR text, COLORREF color, CHAT_POSITION position, CHAT_SIZE size, bool bSelfComment, bool bAsciiArt,
 	             CHAT_ALIGN align = CHAT_ALIGN_CENTER, bool bInsertLast = false, BYTE backOpacity = 0, int delay = 0);
 	void AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor, CHAT_POSITION position, CHAT_SIZE size = CHAT_SIZE_DEFAULT,
-	             CHAT_ALIGN align = CHAT_ALIGN_CENTER, bool bInsertLast = false, BYTE backOpacity = 0, int delay = 0, bool bSelfComment = false);
+	             CHAT_ALIGN align = CHAT_ALIGN_CENTER, bool bInsertLast = false, BYTE backOpacity = 0, int delay = 0, bool bSelfComment = false, bool bAsciiArt = false);
 	void ScatterLatestChats(int duration);
 	void ClearChat();
 	void Forward();
@@ -69,6 +75,7 @@ public:
 	void OnFilterGraphInitialized(IGraphBuilder *pGraphBuilder) { osdCompositor_.OnFilterGraphInitialized(pGraphBuilder); }
 	void OnFilterGraphFinalize(IGraphBuilder *pGraphBuilder) { osdCompositor_.OnFilterGraphFinalize(pGraphBuilder); }
 private:
+	enum class ArtFont { None, Fixed, Proportional };
 	struct CHAT {
 		DWORD pts;
 		DWORD count;
@@ -85,6 +92,7 @@ private:
 		BYTE alignFactor;
 		bool bInsertLast;
 		bool bMultiLine;
+		ArtFont artFont = ArtFont::None;
 		bool bDrew;
 		int currentDrawWidth;
 		int currentDrawHeight;
@@ -163,6 +171,7 @@ private:
 	TCHAR fontName_[LF_FACESIZE];
 	TCHAR fontNameMulti_[LF_FACESIZE];
 	TCHAR fontNameEmoji_[LF_FACESIZE];
+	bool bAsciiArtFontEnabled_ = true;
 	int fontStyle_;
 	bool bAntiAlias_;
 	BYTE opacity_;
