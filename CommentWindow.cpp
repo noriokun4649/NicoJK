@@ -339,6 +339,7 @@ void CCommentWindow::SetStyle(LPCTSTR fontName, LPCTSTR fontNameMulti, LPCTSTR f
                               int fontOutline, bool bUseOsdCompositor, bool bUseTexture, bool bUseDrawingThread)
 {
 	lock_recursive_mutex lock(drawingLock_);
+	lock_recursive_mutex chatLock(chatLock_);
 	ClearChat();
 	forwardTick_ = timeGetTime();
 	_tcsncpy_s(fontName_, fontName, _TRUNCATE);
@@ -540,7 +541,7 @@ void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, CHAT_POSITION positio
 void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor, CHAT_POSITION position,
                              CHAT_SIZE size, CHAT_ALIGN align, bool bInsertLast, BYTE backOpacity, int delay, bool bSelfComment)
 {
-	lock_recursive_mutex drawingLock(drawingLock_);
+	lock_recursive_mutex lock(chatLock_);
 	if (hwnd_) {
 		std::list<CHAT> lc(1);
 		CHAT &c = lc.front();
@@ -571,7 +572,6 @@ void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor,
 		c.bDrew = false;
 		c.bSelfComment = bSelfComment;
 		// 一時リストに追加(描画時にchatList_にマージ)
-		lock_recursive_mutex lock(chatLock_);
 		chatPoolList_.splice(chatPoolList_.end(), lc);
 	}
 }
@@ -579,9 +579,8 @@ void CCommentWindow::AddChat(LPCTSTR text, COLORREF color, COLORREF shadowColor,
 // 最後に追加された同時刻のコメントの表示タイミングをdurationの範囲内で適当に散らす
 void CCommentWindow::ScatterLatestChats(int duration)
 {
-	lock_recursive_mutex drawingLock(drawingLock_);
+	lock_recursive_mutex lock(chatLock_);
 	if (hwnd_ && duration > 0) {
-		lock_recursive_mutex lock(chatLock_);
 		std::list<CHAT>::iterator it = chatPoolList_.begin();
 		DWORD latestPts = 0;
 		int latestNum = 0;
@@ -597,6 +596,12 @@ void CCommentWindow::ScatterLatestChats(int duration)
 			}
 		}
 	}
+}
+
+bool CCommentWindow::HasChats()
+{
+	lock_recursive_mutex lock(chatLock_);
+	return !chatList_.empty() || !chatPoolList_.empty();
 }
 
 void CCommentWindow::ClearChat()
@@ -665,7 +670,7 @@ void CCommentWindow::Update()
 		if (bShowOsd_) {
 			osdCompositor_.UpdateSurface();
 		} else {
-			if ((!chatList_.empty() || !chatPoolList_.empty()) && IsWindowVisible(hwndParent_)) {
+			if (HasChats() && IsWindowVisible(hwndParent_)) {
 				bShowOsd_ = true;
 				OnParentSize();
 				if (bShowOsd_) {
@@ -678,7 +683,7 @@ void CCommentWindow::Update()
 		if (IsWindowVisible(hwnd_)) {
 			UpdateLayeredWindow();
 		} else {
-			if ((!chatList_.empty() || !chatPoolList_.empty()) && IsWindowVisible(hwndParent_)) {
+			if (HasChats() && IsWindowVisible(hwndParent_)) {
 				ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
 				UpdateLayeredWindow();
 			}
@@ -837,6 +842,7 @@ BOOL CALLBACK CCommentWindow::UpdateCallback(void *pBits, const RECT *pSurfaceRe
 
 	// GDI+描画スコープ
 	if (pThis->bShowOsd_ && width > 0 && height > 0) {
+		lock_recursive_mutex lock(pThis->drawingLock_);
 		RECT rcUnused, rcUnusedWoShita;
 		bool bHasFirstDrawShita;
 		{
@@ -915,19 +921,23 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 		fontEmoji.GetFamily(&fontFamilyEmoji);
 		fontMultiEmoji.GetFamily(&fontFamilyMultiEmoji);
 
+		// 受信を妨げないよう、計測・配置の前に取り出す今回の描画分
+		std::list<CHAT> pending;
 		{
-		lock_recursive_mutex lock(chatLock_);
+			lock_recursive_mutex lock(chatLock_);
+			pending.swap(chatPoolList_);
+		}
 
 		// 新しいコメントがあれば重ならないようにリストを再配置する
-		while (!chatPoolList_.empty()) {
-			CHAT &c = chatPoolList_.front();
+		while (!pending.empty()) {
+			CHAT &c = pending.front();
 			// 実際の描画サイズを計測
 			const Gdiplus::Font &selFont = c.bMultiLine ? (c.bSmall ? fontMultiSmall : fontMulti) : (c.bSmall ? fontSmall : font);
 			const Gdiplus::Font &selFontEmoji = c.bMultiLine ? (c.bSmall ? fontMultiEmojiSmall : fontMultiEmoji) : (c.bSmall ? fontEmojiSmall : fontEmoji);
 			Gdiplus::REAL selFontEm = c.bSmall ? fontEmSmall : fontEm;
 			Gdiplus::RectF rcDraw;
 			if (!MeasureString(g, c.text, selFont, selFontEmoji, selFontEm, Gdiplus::PointF(0, 0), &rcDraw)) {
-				chatPoolList_.pop_front();
+				pending.pop_front();
 				continue;
 			}
 			c.currentDrawWidth = (int)rcDraw.Width;
@@ -1008,10 +1018,7 @@ void CCommentWindow::DrawChat(Gdiplus::Graphics &g, int width, int height, RECT 
 					}
 				}
 			}
-			chatList_.splice(it, chatPoolList_, chatPoolList_.begin());
-		}
-
-		// End CBlockLock
+			chatList_.splice(it, pending, pending.begin());
 		}
 
 		if (currentWindowWidth_ != width) {
@@ -1286,17 +1293,21 @@ LRESULT CALLBACK CCommentWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
 	CCommentWindow *pThis;
 	switch (uMsg) {
 	case WM_CREATE:
+	{
 		pThis = static_cast<CCommentWindow*>((reinterpret_cast<LPCREATESTRUCT>(lParam))->lpCreateParams);
 		SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(pThis));
+		lock_recursive_mutex lock(pThis->chatLock_);
 		pThis->hwnd_ = hwnd;
 		SetTimer(hwnd, 1, 1000, nullptr);
 		if (pThis->bVideoOnly_ && !pThis->bUseOsd_) SetTimer(hwnd, 2, 100, nullptr);
 		return 0;
+	}
 	case WM_DESTROY:
 	{
 		// トップレベルじゃないのでDestroy()以外から他発的に破棄されることもある
 		pThis = reinterpret_cast<CCommentWindow*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
 		lock_recursive_mutex lock(pThis->drawingLock_);
+		lock_recursive_mutex chatLock(pThis->chatLock_);
 		pThis->hwnd_ = nullptr;
 		pThis->bDrawingReady_ = false;
 		return 0;
@@ -1312,13 +1323,8 @@ LRESULT CALLBACK CCommentWindow::WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LP
 		if (wParam == 1) {
 			pThis = reinterpret_cast<CCommentWindow*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
 			lock_recursive_mutex drawingLock(pThis->drawingLock_);
-			bool bEmpty;
-			{
-				lock_recursive_mutex lock(pThis->chatLock_);
-				bEmpty = pThis->chatList_.empty() && pThis->chatPoolList_.empty();
-			}
 			// 表示する物がないのにウィンドウ(またはOSD)が表示状態かどうか
-			if (bEmpty && (pThis->bUseOsd_ && pThis->bShowOsd_ || !pThis->bUseOsd_ && IsWindowVisible(hwnd))) {
+			if (!pThis->HasChats() && (pThis->bUseOsd_ && pThis->bShowOsd_ || !pThis->bUseOsd_ && IsWindowVisible(hwnd))) {
 				if (++pThis->autoHideCount_ >= AUTOHIDE_DELAY) {
 					if (pThis->bUseOsd_) {
 						pThis->osdCompositor_.DeleteTexture(0, 0);
